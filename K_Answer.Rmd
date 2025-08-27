@@ -1,0 +1,166 @@
+---
+title: "K"
+author: "Raajitha Muthyala"
+output:
+  pdf_document:
+    latex_engine: xelatex
+
+---
+
+### General question: In this randomized study, what is the effect of the drug on elevated potassium levels (i.e. hyperkalemia)?
+
+We begin by loading three datasets: adverse event data, laboratory test data, and the master clinical trial data. The adverse event and laboratory datasets include patient-level potassium measurements, while the master dataset contains information about each patient’s treatment assignment and geographic region. We used the haven package for importing Stata and SAS files, and dplyr for data manipulation.
+
+```{r}
+library(haven)   
+library(dplyr)   
+```
+Loading the data sets.
+
+```{r}
+adverseeventdata <- read_dta("C:/Users/raaji/Downloads/Assessment/assignment/potassium question/t05xc.dta")
+laboratorytestdata <- read_sas("C:/Users/raaji/Downloads/Assessment/assignment/potassium question/t016.sas7bdat")     
+masterclinicaltrialdata <- read_dta("C:/Users/raaji/Downloads/Assessment/assignment/potassium question/master_data.dta")  
+```
+
+
+Prior to analysis, exploring the structure and content of each dataset to identify key variables and check for potential data issues. We used glimpse() to review variable types and contents, and calculated summary statistics for potassium measurements to understand their distribution and assess null values.
+
+We first view the structure of each dataset to check key variables and data types.
+
+```{r}
+# Adverse Event Data
+glimpse(adverseeventdata)
+```
+```{r}
+# Laboratory Test Data
+glimpse(laboratorytestdata)
+```
+```{r}
+# Master Clinical Trial Data
+names(masterclinicaltrialdata)
+
+```
+Understanding the types of data (unique values) in treat and region for further analysis:
+
+```{r}
+table(masterclinicaltrialdata$treat, useNA = "ifany")
+
+```
+
+```{r}
+table(masterclinicaltrialdata$region, useNA = "ifany")
+
+```
+Checking for null values by using summary function
+
+```{r}
+summary(adverseeventdata$k)
+summary(laboratorytestdata$k)
+
+```
+Both the adverse event and laboratory test datasets contain some missing potassium values (NA). According to the study protocol, patients with no available potassium values in either dataset were assumed not to have hyperkalemia. So, not treating null values.
+
+Histograms to understand the values of posttasim spread in both the tables and most of the values appears to be in nominal range with few outliers. 
+
+```{r}
+hist(adverseeventdata$k, breaks=30, main="Potassium (Adverse Events)", xlab="Potassium (k)")
+hist(laboratorytestdata$k, breaks=30, main="Potassium (Lab Tests)", xlab="Potassium (k)")
+
+```
+To analyze the association between treatment and hyperkalemia, we merged the patient-level hyperkalemia flags with the master clinical trial dataset, ensuring each patient’s treatment group and geographic region were included for further analysis.
+
+```{r}
+
+library(tidyr)
+
+# Flag hyperkalemia in adverse event data
+ae_hyperkalemia <- adverseeventdata %>%
+  group_by(master_id) %>%
+  summarize(hyper_ae = any(k >= 5.5, na.rm = TRUE))
+
+# Flag hyperkalemia in lab test data
+lab_hyperkalemia <- laboratorytestdata %>%
+  group_by(master_id) %>%
+  summarize(hyper_lab = any(k >= 5.5, na.rm = TRUE))
+
+# Combine the two sources: a patient is positive if EITHER source flags hyperkalemia
+hyperkalemia_flag <- full_join(ae_hyperkalemia, lab_hyperkalemia, by = "master_id") %>%
+  mutate(hyperkalemia = (hyper_ae | hyper_lab) %>% replace_na(FALSE))
+
+# Merge with master data to link treatment and region
+analysis_data <- masterclinicaltrialdata %>%
+  select(master_id, treat, region) %>%
+  left_join(hyperkalemia_flag %>% select(master_id, hyperkalemia), by = "master_id") %>%
+  mutate(hyperkalemia = replace_na(hyperkalemia, FALSE))
+
+```
+
+
+### 1. Is there evidence that the drug is associated with hyperkalemia?
+
+To assess whether the drug is associated with an increased risk of hyperkalemia, the proportion of patients experiencing hyperkalemia in the drug group was compared to that in the placebo group.
+A Pearson’s Chi-squared test was applied to evaluate the statistical significance of any observed difference.
+
+The Pearson Chi-squared test assesses whether there is a statistically significant association between two categorical variables. In this context, both treatment group (drug vs. placebo) and hyperkalemia status (yes vs. no) are categorical.
+
+This test compares the observed frequencies in each group to the expected frequencies under the assumption of no association, thereby determining whether the incidence of hyperkalemia differs significantly by treatment assignment.
+
+```{r}
+# Create a table: treatment vs. hyperkalemia
+table_treat_hyper <- table(
+  Treatment = ifelse(analysis_data$treat == 1, "Drug", "Placebo"),
+  Hyperkalemia = analysis_data$hyperkalemia
+)
+
+# Show table
+table_treat_hyper
+
+# Perform Chi-squared test
+chisq_result <- chisq.test(table_treat_hyper)
+chisq_result
+
+```
+There is **very strong statistical evidence** (p < 0.001) that the drug is associated with an increased risk of hyperkalemia compared to placebo.  
+-The incidence of hyperkalemia was higher in the drug group (322/1722, approximately 18.7%) than in the placebo group (157/1723, approx. 9.1%).
+
+This suggests that patients receiving the drug are at **significantly greater risk** for developing hyperkalemia.
+
+
+### 2. Does the drug effect depend on geographic region?
+
+To determine whether the effect of the drug on hyperkalemia differs by geographic region, a logistic regression model is fitted including an interaction term between treatment assignment and region.
+
+Prior to modeling, both treatment group and region were coded as categorical variables. The logistic regression approach allows for estimation of the odds of hyperkalemia associated with the drug, the effect of region, and the potential modification of the drug effect by region.
+
+The interaction term (treat * region) tests whether the association between treatment and hyperkalemia varies across different regions. 
+
+```{r}
+# Ensure variables are coded as factors for modeling
+analysis_data <- analysis_data %>%
+  mutate(
+    treat = factor(treat, levels = c(0, 1), labels = c("Placebo", "Drug")),
+    region = factor(region)
+  )
+
+# Fit logistic regression with interaction
+region_model <- glm(
+  hyperkalemia ~ treat * region,
+  data = analysis_data,
+  family = binomial
+)
+
+summary(region_model)
+
+```
+The intercept (-2.33) represents the log-odds of hyperkalemia for patients in the placebo group in region 1 (the reference region). The main effect for the drug (treatDrug, 1.24; p < 0.001) indicates that, within region 1, drug treatment is associated with substantially higher odds of hyperkalemia compared to placebo.
+
+The main effect for region (region2) is not statistically significant, suggesting that the baseline odds of hyperkalemia do not differ meaningfully between regions among patients receiving placebo. However, the significant negative interaction term (treatDrug:region2, -0.98; p < 0.001) demonstrates that the effect of the drug on hyperkalemia is significantly attenuated in region 2 compared to region 1.
+
+Thus, the increase in hyperkalemia risk associated with the drug is evident in both regions, but the magnitude of this risk is lower in region 2.
+
+#### In this randomized trial, the effect of the drug on hyperkalemia was assessed using both laboratory and adverse event data, with hyperkalemia defined as any potassium measurement $k \geq 5.5$ mmol/L. Each patient was classified as hyperkalemic if any value met this threshold; those without potassium measurements were assumed not to have hyperkalemia, per study protocol.
+
+#### Results showed that 18.7% of drug-treated patients and 9.1% of placebo patients experienced hyperkalemia. This difference was highly statistically significant ($\chi^2 = 65.33$, $p < 0.001$), indicating that the drug is associated with a substantially increased risk of hyperkalemia. Logistic regression analysis indicated that, although this effect was present in all regions, the increase in risk was less pronounced in one geographic region.
+
+#### Clinically, these findings suggest that patients receiving the drug should be carefully monitored for elevated potassium, and regional differences should be considered in risk management.

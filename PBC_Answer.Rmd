@@ -1,0 +1,239 @@
+---
+title: "PBC"
+author: "Raajitha Muthyala"
+output: pdf_document
+---
+
+### General Question: In this dataset from a randomized trial, what baseline factors predict mortality?
+
+We start by loading the PBC dataset from the R survival package. 
+
+```{r}
+
+library(survival)
+data(pbc)
+df <- pbc
+
+```
+
+```{r}
+dim(df)
+```
+This data contains information on 418 patients and 19 variables.
+Viewing the first few rows gives us a sense of what the data looks like.
+
+```{r}
+str(df)
+```
+Before we can analyze the data, it’s important to check if any information is missing for some patients. Missing values are common in real-world studies, and we need to know where they are so we can make informed decisions about how to handle them. By counting the number of missing values in each variable, we can see which columns need special attention in our analysis.
+
+```{r}
+na_counts <- colSums(is.na(df))
+na_counts[na_counts > 0]
+```
+That's a lot of null values for 416 patients. Our goal is to analyze only those patients who were part of the randomized trial. In the data, some patients do not have a value for the treatment group (trt). Hence, we exclude patients who do not have a value for the treatment variable (trt). This ensures that our analysis focuses only on those who were actually part of the randomized trial, making our findings more reliable.
+
+```{r}
+df <- df[!is.na(df$trt), ]
+dim(df)
+```
+After removing patients who were not randomized, we check for any remaining missing values. 
+
+```{r}
+na_counts <- colSums(is.na(df))
+na_counts[na_counts > 0]
+```
+We find that a small number of patients are still missing results for key laboratory tests like cholesterol (chol), copper, triglycerides (trig) and platelet count. 
+
+```{r}
+vars_to_check <- c("chol", "copper", "trig", "platelet")
+df <- df[complete.cases(df[, vars_to_check]), ]
+
+```
+
+We performed complete case analysis, excluding any patient with missing values in the key laboratory variables.
+
+```{r}
+dim(df)
+colSums(is.na(df))
+```
+Now the data looks clean with no missing values.
+
+### 1. Assess the normality of each of the candidate variables and create a Table 1 showing the appropriate summary statistics ( e.g. mean +- sd or median and interquartile range)
+
+Knowing whether a variable follows a normal (bell-shaped) distribution helps us decide how best to summarize it. For normally distributed variables, we report the mean (average) and standard deviation (a measure of spread). For variables that are not normally distributed, we use the median (the middle value) and the interquartile range (the spread between the 25th and 75th percentiles).
+
+
+```{r}
+cont_vars <- c("age", "bili", "chol", "albumin", "copper", 
+               "alk.phos", "ast", "trig", "platelet", "protime")
+
+shapiro_results <- sapply(cont_vars, function(var) {
+  x <- df[[var]]
+  sw <- shapiro.test(x)
+  c(W = round(sw$statistic, 3), p.value = round(sw$p.value, 4))
+})
+
+shapiro_table <- as.data.frame(t(shapiro_results))
+shapiro_table
+
+
+```
+
+Only age has p-value >0.05 which indicates normal distribution so reported as mean and SD.
+
+```{r}
+cont_summary <- sapply(cont_vars, function(var) {
+  vals <- df[[var]]
+  pval <- as.numeric(shapiro_table[var, "p.value"])
+  if(!is.na(pval) && pval > 0.05) {
+    mn <- mean(vals, na.rm=TRUE)
+    sdv <- sd(vals, na.rm=TRUE)
+    return(sprintf("%.2f ± %.2f", mn, sdv))
+  } else {
+    med <- median(vals, na.rm=TRUE)
+    q1 <- quantile(vals, 0.25, na.rm=TRUE)
+    q3 <- quantile(vals, 0.75, na.rm=TRUE)
+    return(sprintf("%.2f [%.2f, %.2f]", med, q1, q3))
+  }
+})
+cont_summary <- as.data.frame(cont_summary)
+names(cont_summary) <- "Summary"
+cont_summary$Variable <- rownames(cont_summary)
+row.names(cont_summary) <- NULL
+cont_summary
+```
+
+```{r}
+cat_vars <- c("sex", "trt", "edema", "ascites", "hepato", "spiders", "stage")
+cat_summary <- sapply(cat_vars, function(var) {
+  tbl <- table(df[[var]])
+  prop <- prop.table(tbl)
+  out <- paste0(names(tbl), ": ", as.vector(tbl), " (", sprintf("%.1f", 100 * prop), "%)", collapse="; ")
+  return(out)
+})
+cat_summary <- as.data.frame(cat_summary)
+names(cat_summary) <- "Summary"
+cat_summary$Variable <- rownames(cat_summary)
+row.names(cat_summary) <- NULL
+cat_summary
+
+```
+```{r}
+table1 <- rbind(cont_summary, cat_summary)
+table1 <- table1[, c("Variable", "Summary")]
+table1
+
+```
+
+We used the Shapiro-Wilk test to check if each continuous variable followed a normal distribution. For variables that were approximately normal, we summarized them as mean ± standard deviation. For others, we used the median and interquartile range, which better reflect the typical values and spread in skewed data. Categorical variables are summarized by counts and percentages. This provides a comprehensive overview of all baseline characteristics in our study population.
+
+```{r}
+
+knitr::kable(table1, caption = "Table 1. Summary Statistics for PBC Dataset")
+
+```
+
+### 2. Create a standard Cox regression model for survival using all of the covariates as predictors. Then use LASSO regression to identify a parsimonious set of variables predictive of survival. Propose what you believe to be the best model for the prediction of survival.
+
+After summarizing our data, the next step is to identify which baseline factors predict the risk of death in patients with primary biliary cirrhosis (PBC). To do this, we use a statistical technique called the Cox proportional hazards regression model. This model allows us to estimate the effect of each variable on the time to death, while accounting for the effects of all other variables in the model.
+
+
+```{r}
+
+cox_vars <- c("age", "sex", "trt", "albumin", "alk.phos", "ascites", "ast", "bili", "chol",
+              "copper", "edema", "hepato", "platelet", "protime", "spiders", "stage", "trig")
+cox_formula <- as.formula(
+  paste("Surv(time, status == 2) ~", paste(cox_vars, collapse = " + "))
+)
+
+cox_fit <- coxph(cox_formula, data = df)
+summary(cox_fit)
+
+```
+A multivariable Cox proportional hazards regression model was fit to the cleaned PBC trial dataset (n = 276, 111 events), including all baseline covariates as candidate predictors of mortality.
+
+Significant predictors of increased risk of death included older age (HR = 1.03; 95% CI: 1.01–1.05; p = 0.013), lower serum albumin (HR = 0.48; 95% CI: 0.26–0.87; p = 0.016), higher AST (HR = 1.00; 95% CI: 1.00–1.01; p = 0.038), higher serum bilirubin (HR = 1.08; 95% CI: 1.03–1.14; p = 0.002), higher urine copper (HR = 1.00; 95% CI: 1.00–1.00; p = 0.033), presence of edema (HR = 2.75; 95% CI: 1.27–5.95; p = 0.010), higher prothrombin time (HR = 1.26; 95% CI: 1.02–1.55; p = 0.029), and higher histologic stage (HR = 1.58; 95% CI: 1.12–2.22; p = 0.010).
+
+Variables such as sex, treatment group, ascites, cholesterol, alk. phosphatase, platelet count, and triglycerides were not statistically significant predictors in the adjusted model (all p > 0.05).
+The model demonstrated good concordance (C = 0.85).
+
+To create a simpler and more robust prediction model, we applied **LASSO (Least Absolute Shrinkage and Selection Operator) regression** to the same set of baseline variables. 
+
+LASSO helps identify the most important predictors by shrinking the effects of less important variables to zero, automatically performing variable selection and reducing the risk of over fitting.
+
+```{r}
+library(glmnet)
+
+X <- model.matrix(cox_formula, data=df)[,-1]
+y <- Surv(df$time, df$status == 2)
+
+set.seed(42)
+lasso_cv <- cv.glmnet(X, y, family = "cox", alpha = 1)
+lasso_cv
+```
+
+
+```{r}
+#the cross-validation curve 
+plot(lasso_cv)
+```
+The minimum cross-validated partial likelihood deviance occurred at lambda = 0.064 (log(lambda)  $\\approx$ -2.75), at which point nine variables were retained with non-zero coefficients: age, albumin, ascites, AST, bilirubin, copper, edema, prothrombin time, and histologic stage.
+
+
+```{r}
+
+# Coefficients at lambda.min (most regularized within 1 SE of min)
+lasso_coef <- coef(lasso_cv, s = "lambda.min")
+selected_vars <- rownames(lasso_coef)[as.vector(lasso_coef) != 0]
+selected_vars
+```
+
+A reduced Cox proportional hazards model was constructed using only the nine predictors selected by LASSO regularization: age, albumin, ascites, AST, bilirubin, copper, edema, prothrombin time, and histologic stage.
+
+```{r}
+best_formula <- Surv(time, status == 2) ~ age + albumin + ascites + ast + bili + copper + edema + protime + stage
+best_cox_fit <- coxph(best_formula, data = df)
+summary(best_cox_fit)
+
+```
+In this model, significant independent predictors of mortality were:
+
+    Age (HR = 1.03 per year increase; 95% CI: 1.01–1.05; p = 0.002)
+
+    Albumin (HR = 0.49; 95% CI: 0.28–0.86; p = 0.014)
+
+    AST (HR = 1.00 per unit increase; 95% CI: 1.00–1.01; p = 0.016)
+
+    Bilirubin (HR = 1.09 per mg/dL; 95% CI: 1.05–1.13; p < 0.001)
+
+    Copper (HR = 1.00 per unit; 95% CI: 1.00–1.00; p = 0.005)
+
+    Edema (HR = 2.27; 95% CI: 1.15–4.49; p = 0.018)
+
+    Prothrombin time (HR = 1.26 per unit; 95% CI: 1.03–1.53; p = 0.026)
+
+    Stage (HR = 1.54 per stage increase; 95% CI: 1.16–2.06; p = 0.003)
+
+Ascites was included by LASSO but was not statistically significant (HR = 1.00; 95% CI: 0.50–2.00; p = 0.99).
+The model had good predictive discrimination (concordance = 0.845).
+
+The best model for prediction is LASSO-selected (parsimonious) Cox model.
+
+### 3. Create a figure that you feel adequately displays the results of your analysis.
+
+For a survival analysis like this, the best figure I believe to display the results of final Cox model is a forest plot of hazard ratios and 95% confidence intervals for each variable in the model.
+
+```{r}
+
+library(forestmodel)
+forest_model(best_cox_fit)
+
+```
+Each variable included in the final, LASSO-selected Cox model is shown with its HR (square), 95% confidence interval (horizontal line), and associated p-value. HRs greater than 1 indicate increased risk; HRs less than 1 indicate decreased risk. Variables with confidence intervals that do not cross 1 (the dashed line) are statistically significant.
+
+#### Age, albumin, AST, bilirubin, copper, edema, prothrombin time, and histologic stage are the main baseline predictors of mortality in this dataset.
+
+
+
+
